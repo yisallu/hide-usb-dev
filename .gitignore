@@ -1,0 +1,5 @@
+build/
+tmp_db/
+__pycache__/
+*.pyc
+src/main/java/com/pocof5/hideusbdev/R.java
