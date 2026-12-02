@@ -14,12 +14,15 @@
 - 利用 `/product/bin/resetprop -n` **仅修改内存属性区**（不加 `-p`，绝不写入持久化存储）：
   - `sys.usb.state` → `mtp`
   - `sys.usb.config` → `mtp`
-  - `persist.sys.usb.config` → `mtp`
+  - `persist.sys.usb.config` → `none`（关闭 USB 调试时的系统原生默认值；避免 `UsbHandlerLegacy` 在拔线/锁屏时读到 `mtp` 误切 `mtp,adb` 导致 `ffs.mtp` 卡死 UDC）
   - `init.svc.adbd` → `stopped`
+  - `sys.usb.ffs.ready` → `0`
 - **为什么不断线且重启后 ADB 仍在？**  
   `resetprop -n` 绕过 `property_service` 直接覆写属性内存区，既不会通知 `init` 重启或停止 `adbd` 守护进程，也不会改动持久化存储中的 `persist.sys.usb.config=adb`。
+- **自动 UDC 重绑定（解决拔线后重插无法识别）**：  
+  因为内存中的 `sys.usb.config` 被伪装为 `mtp`，拔线导致内核解绑 FunctionFS 后，`adbd` 重开 `ep0` 并把 `sys.usb.ffs.ready` 设为 `1` 时 `init` 不会触发重绑 `UDC`。脚本通过零轮询子协程 `/product/bin/resetprop -w sys.usb.ffs.ready 0` 在毫秒级唤醒，在隐藏态下复位标记并自动将 `sys.usb.controller` 写回 `/config/usb_gadget/g1/UDC`，保证免重开关 USB 调试即插即连。
 - **插拔自动续隐**：  
-  脚本通过 `/product/bin/resetprop -w sys.usb.state mtp` 事件阻塞等待（零 CPU 轮询占用）。一旦重新插拔 USB 线导致系统把 `sys.usb.state` 改回 `adb`，2 秒内即自动重新覆写隐藏。
+  主循环通过 `/product/bin/resetprop -w sys.usb.state mtp` 事件阻塞等待（零 CPU 轮询占用）。一旦模式切换导致系统把 `sys.usb.state` 改回 `adb`，待状态稳定后即自动重新覆写隐藏。
 
 ### 2. 系统服务端隐藏层（`HideUsbDev` LSPosed 模块）
 极简 LSPosed 模块（包名 `com.pocof5.hideusbdev`），**仅勾选系统自身作用域**：
@@ -87,7 +90,7 @@ adb shell "su -c '
 重启后可通过 ADB 检查（`adb` 仍保持连通）：
 
 ```bash
-# 1. 底层属性已显示为 mtp / stopped，但 adb_enabled 在 shell 视角仍为 1
+# 1. 底层属性已显示为 mtp / none / stopped，但 adb_enabled 在 shell 视角仍为 1
 adb shell "getprop sys.usb.state; getprop sys.usb.config; getprop persist.sys.usb.config; getprop init.svc.adbd"
 adb shell "settings get global adb_enabled"
 
